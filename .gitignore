@@ -10,3 +10,7 @@ dist
 .claude
 .windsurf
 skills-lock.json
+/coverage
+
+# Docker env (real values)
+.env.docker

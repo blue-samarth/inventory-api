@@ -8,6 +8,7 @@ if (!testUrl) throw new Error('DATABASE_URL_TEST is not set');
 process.env['NODE_ENV'] = 'test';
 process.env['LOG_LEVEL'] = 'silent';
 process.env['DATABASE_URL'] = testUrl;
+process.env['RATE_LIMIT_MAX'] = '0';
 
 if (!process.env['TEST_DB_MIGRATED']) {
   execSync('npx prisma migrate deploy', { stdio: 'pipe', env: process.env });
