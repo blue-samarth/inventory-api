@@ -1,15 +1,7 @@
 import 'dotenv/config';
-import { z } from 'zod';
+import { parseEnv } from './envSchema';
 
-const envSchema = z.object({
-  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
-  PORT: z.coerce.number().int().positive().default(3000),
-  DATABASE_URL: z.string().min(1),
-  DATABASE_URL_TEST: z.string().min(1).optional(),
-  LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
-});
-
-const parsed = envSchema.safeParse(process.env);
+const parsed = parseEnv(process.env);
 
 if (!parsed.success) {
   console.error('Invalid environment configuration:');
