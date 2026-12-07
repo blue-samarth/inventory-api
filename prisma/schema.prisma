@@ -1,0 +1,120 @@
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "cjs"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum LocationType {
+  STORE
+  WAREHOUSE
+}
+
+model Category {
+  id          String    @id @default(uuid()) @db.Uuid
+  name        String    @unique
+  description String?
+  isActive    Boolean   @default(true)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  products    Product[]
+}
+
+model Brand {
+  id          String    @id @default(uuid()) @db.Uuid
+  name        String    @unique
+  description String?
+  isActive    Boolean   @default(true)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  products    Product[]
+}
+
+model Product {
+  id           String   @id @default(uuid()) @db.Uuid
+  sku          String   @unique
+  name         String
+  description  String?
+  categoryId   String   @db.Uuid
+  brandId      String   @db.Uuid
+  unitPrice    Decimal  @db.Decimal(12, 2)
+  costPrice    Decimal  @db.Decimal(12, 2)
+  reorderLevel Int      @default(0)
+  unit         String   @default("PCS")
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  category     Category @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  brand        Brand    @relation(fields: [brandId], references: [id], onDelete: Restrict)
+
+  inventory    Inventory[]
+  transactions InventoryTransaction[]
+
+  @@index([categoryId])
+  @@index([brandId])
+  @@index([name])
+}
+
+model Location {
+  id           String                 @id @default(uuid()) @db.Uuid
+  code         String                 @unique
+  name         String
+  type         LocationType
+  address      String?
+  city         String?
+  isActive     Boolean                @default(true)
+  createdAt    DateTime               @default(now())
+  updatedAt    DateTime               @updatedAt
+  inventory    Inventory[]
+  transactions InventoryTransaction[]
+
+  @@index([type])
+}
+
+enum InventoryTransactionType {
+  RECEIPT
+  ADJUSTMENT_IN
+  ADJUSTMENT_OUT
+  TRANSFER_OUT
+  TRANSFER_IN
+  SALE
+  RESERVE
+  RELEASE
+}
+
+model Inventory {
+  id               String   @id @default(uuid()) @db.Uuid
+  productId        String   @db.Uuid
+  locationId       String   @db.Uuid
+  quantityOnHand   Int      @default(0)
+  quantityReserved Int      @default(0)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+  product          Product  @relation(fields: [productId], references: [id], onDelete: Restrict)
+  location         Location @relation(fields: [locationId], references: [id], onDelete: Restrict)
+
+  @@unique([productId, locationId])
+  @@index([locationId])
+}
+
+model InventoryTransaction {
+  id             String                   @id @default(uuid()) @db.Uuid
+  productId      String                   @db.Uuid
+  locationId     String                   @db.Uuid
+  type           InventoryTransactionType
+  quantityChange Int
+  balanceAfter   Int
+  reservedAfter  Int
+  referenceType  String?
+  referenceId    String?
+  reason         String?
+  createdAt      DateTime                 @default(now())
+  product        Product                  @relation(fields: [productId], references: [id], onDelete: Restrict)
+  location       Location                 @relation(fields: [locationId], references: [id], onDelete: Restrict)
+
+  @@index([productId, locationId, createdAt])
+  @@index([referenceType, referenceId])
+}
