@@ -1,0 +1,165 @@
+import { prisma } from '../../config/prisma';
+import type { Prisma } from '../../generated/prisma/client';
+import {
+  ConflictError,
+  InsufficientStockError,
+  NotFoundError,
+  ValidationError,
+} from '../../shared/errors/AppError';
+import { toSkipTake } from '../../shared/utils/pagination';
+import { runInTransaction, type Tx } from '../../shared/utils/transaction';
+import { inventoryRepository } from './inventory.repository';
+import {
+  MAX_QUANTITY,
+  type AdjustInput,
+  type AvailabilityQuery,
+  type HistoryQuery,
+  type ReceiveInput,
+} from './inventory.schema';
+
+type MovementType = Prisma.InventoryTransactionCreateInput['type'];
+
+const INCREASE_TYPES: ReadonlySet<MovementType> = new Set(['RECEIPT', 'ADJUSTMENT_IN', 'TRANSFER_IN']);
+const DECREASE_TYPES: ReadonlySet<MovementType> = new Set(['ADJUSTMENT_OUT', 'TRANSFER_OUT', 'SALE']);
+
+export interface ApplyMovementInput {
+  productId: string;
+  locationId: string;
+  type: MovementType;
+  quantity: number;
+  referenceType?: string | undefined;
+  referenceId?: string | undefined;
+  reason?: string | undefined;
+}
+
+export interface Balance {
+  onHand: number;
+  reserved: number;
+  available: number;
+}
+
+export function toBalance(onHand: number, reserved: number): Balance {
+  return { onHand, reserved, available: onHand - reserved };
+}
+
+async function assertTargetsUsable(tx: Tx, productId: string, locationId: string): Promise<void> {
+  const [product, location] = await Promise.all([
+    inventoryRepository.findProduct(tx, productId),
+    inventoryRepository.findLocation(tx, locationId),
+  ]);
+  if (!product) throw new NotFoundError('Product not found', { productId });
+  if (!location) throw new NotFoundError('Location not found', { locationId });
+  if (!product.isActive) throw new ConflictError('Product is inactive', { productId }, 'PRODUCT_INACTIVE');
+  if (!location.isActive) throw new ConflictError('Location is inactive', { locationId }, 'LOCATION_INACTIVE');
+}
+
+export const inventoryService = {
+  /**
+   * The ONLY entry point that changes Inventory.quantityOnHand. Must run inside a transaction
+   * (see runInTransaction) so the balance change and its ledger row commit or roll back together.
+   */
+  async applyMovement(tx: Tx, input: ApplyMovementInput) {
+    const { productId, locationId, type, quantity } = input;
+    if (!Number.isInteger(quantity) || quantity < 1 || quantity > MAX_QUANTITY) {
+      throw new ValidationError(`Quantity must be an integer between 1 and ${MAX_QUANTITY}`);
+    }
+    await assertTargetsUsable(tx, productId, locationId);
+
+    let balance;
+    let quantityChange: number;
+    if (INCREASE_TYPES.has(type)) {
+      balance = await inventoryRepository.increaseOnHand(tx, productId, locationId, quantity);
+      quantityChange = quantity;
+    } else if (DECREASE_TYPES.has(type)) {
+      const updated = await inventoryRepository.decreaseOnHand(tx, productId, locationId, quantity);
+      if (!updated) {
+        const current = await inventoryRepository.findBalance(tx, productId, locationId);
+        const available = current ? current.quantityOnHand - current.quantityReserved : 0;
+        throw new InsufficientStockError(quantity, available);
+      }
+      balance = updated;
+      quantityChange = -quantity;
+    } else {
+      throw new ValidationError(`Movement type ${type} is not supported yet`);
+    }
+
+    const transaction = await inventoryRepository.createTransaction(tx, {
+      productId,
+      locationId,
+      type,
+      quantityChange,
+      balanceAfter: balance.quantityOnHand,
+      reservedAfter: balance.quantityReserved,
+      referenceType: input.referenceType,
+      referenceId: input.referenceId,
+      reason: input.reason,
+    });
+    return { balance: toBalance(balance.quantityOnHand, balance.quantityReserved), transaction };
+  },
+
+  receive(input: ReceiveInput) {
+    return runInTransaction((tx) =>
+      inventoryService.applyMovement(tx, {
+        productId: input.productId,
+        locationId: input.locationId,
+        type: 'RECEIPT',
+        quantity: input.quantity,
+        referenceType: input.referenceId ? 'EXTERNAL' : undefined,
+        referenceId: input.referenceId,
+        reason: input.reason,
+      }),
+    );
+  },
+
+  adjust(input: AdjustInput) {
+    return runInTransaction((tx) =>
+      inventoryService.applyMovement(tx, {
+        productId: input.productId,
+        locationId: input.locationId,
+        type: input.quantityChange > 0 ? 'ADJUSTMENT_IN' : 'ADJUSTMENT_OUT',
+        quantity: Math.abs(input.quantityChange),
+        reason: input.reason,
+      }),
+    );
+  },
+
+  async getAvailability(query: AvailabilityQuery) {
+    const { productId, locationId } = query;
+    if (productId && locationId) {
+      const row = await inventoryRepository.findBalance(prisma, productId, locationId);
+      return { productId, locationId, ...toBalance(row?.quantityOnHand ?? 0, row?.quantityReserved ?? 0) };
+    }
+    const where: Prisma.InventoryWhereInput = {
+      ...(productId ? { productId } : {}),
+      ...(locationId ? { locationId } : {}),
+    };
+    const totals = await inventoryRepository.totals(where);
+    const base = { ...(productId ? { productId } : {}), ...(locationId ? { locationId } : {}) };
+    if (!productId) return { ...base, ...toBalance(totals.onHand, totals.reserved) };
+
+    const rows = await inventoryRepository.listByProduct(productId);
+    return {
+      ...base,
+      ...toBalance(totals.onHand, totals.reserved),
+      locations: rows.map((r) => ({
+        locationId: r.locationId,
+        code: r.location.code,
+        name: r.location.name,
+        ...toBalance(r.quantityOnHand, r.quantityReserved),
+      })),
+    };
+  },
+
+  getHistory(query: HistoryQuery) {
+    const where: Prisma.InventoryTransactionWhereInput = {
+      ...(query.productId ? { productId: query.productId } : {}),
+      ...(query.locationId ? { locationId: query.locationId } : {}),
+      ...(query.type ? { type: query.type } : {}),
+      ...(query.from || query.to
+        ? { createdAt: { ...(query.from ? { gte: query.from } : {}), ...(query.to ? { lte: query.to } : {}) } }
+        : {}),
+    };
+    const { skip, take } = toSkipTake(query);
+    return inventoryRepository.listHistory(where, skip, take);
+  },
+};
