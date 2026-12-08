@@ -50,8 +50,12 @@ model Product {
   category     Category @relation(fields: [categoryId], references: [id], onDelete: Restrict)
   brand        Brand    @relation(fields: [brandId], references: [id], onDelete: Restrict)
 
-  inventory    Inventory[]
-  transactions InventoryTransaction[]
+  inventory          Inventory[]
+  transactions       InventoryTransaction[]
+  purchaseOrderItems PurchaseOrderItem[]
+  goodsReceiptItems  GoodsReceiptItem[]
+  transferItems      StockTransferItem[]
+  salesOrderItems    SalesOrderItem[]
 
   @@index([categoryId])
   @@index([brandId])
@@ -70,6 +74,14 @@ model Location {
   updatedAt    DateTime               @updatedAt
   inventory    Inventory[]
   transactions InventoryTransaction[]
+
+  purchaseOrders PurchaseOrder[]
+  goodsReceipts  GoodsReceipt[]
+
+  transfersOut StockTransfer[] @relation("TransferSource")
+  transfersIn  StockTransfer[] @relation("TransferDestination")
+
+  salesOrders SalesOrder[]
 
   @@index([type])
 }
@@ -102,11 +114,13 @@ model Inventory {
 
 model InventoryTransaction {
   id             String                   @id @default(uuid()) @db.Uuid
+  seq            BigInt                   @unique @default(autoincrement())
   productId      String                   @db.Uuid
   locationId     String                   @db.Uuid
   type           InventoryTransactionType
   quantityChange Int
   balanceAfter   Int
+  reservedChange Int                      @default(0)
   reservedAfter  Int
   referenceType  String?
   referenceId    String?
@@ -117,4 +131,247 @@ model InventoryTransaction {
 
   @@index([productId, locationId, createdAt])
   @@index([referenceType, referenceId])
+}
+
+model DocumentSequence {
+  key       String @id
+  lastValue Int
+}
+
+model Supplier {
+  id             String          @id @default(uuid()) @db.Uuid
+  code           String          @unique
+  name           String
+  contactName    String?
+  email          String?
+  phone          String?
+  address        String?
+  city           String?
+  isActive       Boolean         @default(true)
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+  purchaseOrders PurchaseOrder[]
+}
+
+enum PurchaseOrderStatus {
+  DRAFT
+  SUBMITTED
+  PARTIALLY_RECEIVED
+  RECEIVED
+  CANCELLED
+  CLOSED
+}
+
+model PurchaseOrder {
+  id                    String              @id @default(uuid()) @db.Uuid
+  poNumber              String              @unique
+  supplierId            String              @db.Uuid
+  destinationLocationId String              @db.Uuid
+  status                PurchaseOrderStatus @default(DRAFT)
+  orderDate             DateTime            @default(now())
+  expectedDate          DateTime?
+  notes                 String?
+  totalAmount           Decimal             @db.Decimal(14, 2)
+  submittedAt           DateTime?
+  cancelledAt           DateTime?
+  closedAt              DateTime?
+  createdAt             DateTime            @default(now())
+  updatedAt             DateTime            @updatedAt
+  supplier              Supplier            @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  destinationLocation   Location            @relation(fields: [destinationLocationId], references: [id], onDelete: Restrict)
+  items                 PurchaseOrderItem[]
+  receipts              GoodsReceipt[]
+
+  @@index([supplierId])
+  @@index([status])
+  @@index([destinationLocationId])
+  @@index([orderDate])
+}
+
+model PurchaseOrderItem {
+  id               String             @id @default(uuid()) @db.Uuid
+  purchaseOrderId  String             @db.Uuid
+  productId        String             @db.Uuid
+  quantityOrdered  Int
+  quantityReceived Int                @default(0)
+  unitCost         Decimal            @db.Decimal(12, 2)
+  lineTotal        Decimal            @db.Decimal(14, 2)
+  purchaseOrder    PurchaseOrder      @relation(fields: [purchaseOrderId], references: [id], onDelete: Restrict)
+  product          Product            @relation(fields: [productId], references: [id], onDelete: Restrict)
+  receiptItems     GoodsReceiptItem[]
+
+  @@unique([purchaseOrderId, productId])
+  @@index([productId])
+}
+
+model GoodsReceipt {
+  id              String             @id @default(uuid()) @db.Uuid
+  receiptNumber   String             @unique
+  purchaseOrderId String             @db.Uuid
+  locationId      String             @db.Uuid
+  receivedAt      DateTime           @default(now())
+  notes           String?
+  createdAt       DateTime           @default(now())
+  purchaseOrder   PurchaseOrder      @relation(fields: [purchaseOrderId], references: [id], onDelete: Restrict)
+  location        Location           @relation(fields: [locationId], references: [id], onDelete: Restrict)
+  items           GoodsReceiptItem[]
+
+  @@index([purchaseOrderId])
+}
+
+model GoodsReceiptItem {
+  id                  String            @id @default(uuid()) @db.Uuid
+  goodsReceiptId      String            @db.Uuid
+  purchaseOrderItemId String            @db.Uuid
+  productId           String            @db.Uuid
+  quantityReceived    Int
+  goodsReceipt        GoodsReceipt      @relation(fields: [goodsReceiptId], references: [id], onDelete: Restrict)
+  purchaseOrderItem   PurchaseOrderItem @relation(fields: [purchaseOrderItemId], references: [id], onDelete: Restrict)
+  product             Product           @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@index([goodsReceiptId])
+  @@index([purchaseOrderItemId])
+}
+
+enum StockTransferStatus {
+  DRAFT
+  APPROVED
+  REJECTED
+  DISPATCHED
+  PARTIALLY_RECEIVED
+  RECEIVED
+  CANCELLED
+}
+
+model StockTransfer {
+  id                    String              @id @default(uuid()) @db.Uuid
+  transferNumber        String              @unique
+  sourceLocationId      String              @db.Uuid
+  destinationLocationId String              @db.Uuid
+  status                StockTransferStatus @default(DRAFT)
+  notes                 String?
+  rejectionReason       String?
+  cancelReason          String?
+  requestedAt           DateTime            @default(now())
+  approvedAt            DateTime?
+  dispatchedAt          DateTime?
+  completedAt           DateTime?
+  cancelledAt           DateTime?
+  createdAt             DateTime            @default(now())
+  updatedAt             DateTime            @updatedAt
+  sourceLocation        Location            @relation("TransferSource", fields: [sourceLocationId], references: [id], onDelete: Restrict)
+  destinationLocation   Location            @relation("TransferDestination", fields: [destinationLocationId], references: [id], onDelete: Restrict)
+  items                 StockTransferItem[]
+
+  @@index([status])
+  @@index([sourceLocationId])
+  @@index([destinationLocationId])
+}
+
+model StockTransferItem {
+  id                 String        @id @default(uuid()) @db.Uuid
+  transferId         String        @db.Uuid
+  productId          String        @db.Uuid
+  quantityRequested  Int
+  quantityDispatched Int           @default(0)
+  quantityReceived   Int           @default(0)
+  quantityDamaged    Int           @default(0)
+  quantityMissing    Int           @default(0)
+  transfer           StockTransfer @relation(fields: [transferId], references: [id], onDelete: Restrict)
+  product            Product       @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@unique([transferId, productId])
+  @@index([productId])
+}
+
+enum SalesOrderStatus {
+  PENDING
+  CONFIRMED
+  FULFILLED
+  CANCELLED
+}
+
+enum PaymentStatus {
+  UNPAID
+  PAID
+  FAILED
+  REFUNDED
+}
+
+enum PaymentMethod {
+  CASH
+  CARD
+  UPI
+}
+
+enum PaymentTxnStatus {
+  SUCCESS
+  FAILED
+  REFUNDED
+}
+
+model Customer {
+  id          String       @id @default(uuid()) @db.Uuid
+  name        String
+  email       String?
+  phone       String?
+  address     String?
+  city        String?
+  isActive    Boolean      @default(true)
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+  salesOrders SalesOrder[]
+}
+
+model SalesOrder {
+  id            String           @id @default(uuid()) @db.Uuid
+  orderNumber   String           @unique
+  customerId    String?          @db.Uuid
+  locationId    String           @db.Uuid
+  status        SalesOrderStatus @default(PENDING)
+  paymentStatus PaymentStatus    @default(UNPAID)
+  totalAmount   Decimal          @db.Decimal(14, 2)
+  notes         String?
+  cancelReason  String?
+  confirmedAt   DateTime?
+  fulfilledAt   DateTime?
+  cancelledAt   DateTime?
+  createdAt     DateTime         @default(now())
+  updatedAt     DateTime         @updatedAt
+  customer      Customer?        @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  location      Location         @relation(fields: [locationId], references: [id], onDelete: Restrict)
+  items         SalesOrderItem[]
+  payments      Payment[]
+
+  @@index([locationId, status])
+  @@index([locationId, fulfilledAt])
+  @@index([customerId])
+  @@index([fulfilledAt])
+}
+
+model SalesOrderItem {
+  id           String     @id @default(uuid()) @db.Uuid
+  salesOrderId String     @db.Uuid
+  productId    String     @db.Uuid
+  quantity     Int
+  unitPrice    Decimal    @db.Decimal(12, 2)
+  lineTotal    Decimal    @db.Decimal(14, 2)
+  salesOrder   SalesOrder @relation(fields: [salesOrderId], references: [id], onDelete: Restrict)
+  product      Product    @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@unique([salesOrderId, productId])
+  @@index([productId])
+}
+
+model Payment {
+  id           String           @id @default(uuid()) @db.Uuid
+  salesOrderId String           @db.Uuid
+  amount       Decimal          @db.Decimal(14, 2)
+  method       PaymentMethod
+  status       PaymentTxnStatus
+  reference    String
+  createdAt    DateTime         @default(now())
+  salesOrder   SalesOrder       @relation(fields: [salesOrderId], references: [id], onDelete: Restrict)
+
+  @@index([salesOrderId])
 }

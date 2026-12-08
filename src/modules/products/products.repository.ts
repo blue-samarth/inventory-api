@@ -12,6 +12,10 @@ export const productRepository = {
     return prisma.product.findUnique({ where: { id }, include });
   },
 
+  findByIds(ids: string[]) {
+    return prisma.product.findMany({ where: { id: { in: ids } } });
+  },
+
   findBySku(sku: string) {
     return prisma.product.findUnique({ where: { sku } });
   },

@@ -1,5 +1,6 @@
 import { prisma } from '../../config/prisma';
 import { Prisma } from '../../generated/prisma/client';
+import { escapeLike } from '../../shared/utils/escapeLike';
 import type { Tx } from '../../shared/utils/transaction';
 
 export interface InventoryRow {
@@ -26,6 +27,7 @@ export interface NewTransaction {
   locationId: string;
   type: Prisma.InventoryTransactionCreateInput['type'];
   quantityChange: number;
+  reservedChange: number;
   balanceAfter: number;
   reservedAfter: number;
   referenceType?: string | undefined;
@@ -72,8 +74,46 @@ export const inventoryRepository = {
     return rows[0] ?? null;
   },
 
+  /** Atomic conditional reserve; null when available (onHand - reserved) is below qty. */
+  async reserve(tx: Tx, productId: string, locationId: string, qty: number): Promise<InventoryRow | null> {
+    const rows = await tx.$queryRaw<InventoryRow[]>(Prisma.sql`
+      UPDATE "Inventory"
+      SET "quantityReserved" = "quantityReserved" + ${qty}::int, "updatedAt" = now()
+      WHERE "productId" = ${productId}::uuid
+        AND "locationId" = ${locationId}::uuid
+        AND "quantityOnHand" - "quantityReserved" >= ${qty}::int
+      RETURNING *`);
+    return rows[0] ?? null;
+  },
+
+  /** Atomic conditional release; null when less than qty is reserved. */
+  async release(tx: Tx, productId: string, locationId: string, qty: number): Promise<InventoryRow | null> {
+    const rows = await tx.$queryRaw<InventoryRow[]>(Prisma.sql`
+      UPDATE "Inventory"
+      SET "quantityReserved" = "quantityReserved" - ${qty}::int, "updatedAt" = now()
+      WHERE "productId" = ${productId}::uuid
+        AND "locationId" = ${locationId}::uuid
+        AND "quantityReserved" >= ${qty}::int
+      RETURNING *`);
+    return rows[0] ?? null;
+  },
+
+  /** Atomic conditional decrement of onHand and reserved together; null when less than qty is reserved. */
+  async consumeReserved(tx: Tx, productId: string, locationId: string, qty: number): Promise<InventoryRow | null> {
+    const rows = await tx.$queryRaw<InventoryRow[]>(Prisma.sql`
+      UPDATE "Inventory"
+      SET "quantityOnHand" = "quantityOnHand" - ${qty}::int,
+          "quantityReserved" = "quantityReserved" - ${qty}::int,
+          "updatedAt" = now()
+      WHERE "productId" = ${productId}::uuid
+        AND "locationId" = ${locationId}::uuid
+        AND "quantityReserved" >= ${qty}::int
+      RETURNING *`);
+    return rows[0] ?? null;
+  },
+
   createTransaction(tx: Tx, data: NewTransaction) {
-    return tx.inventoryTransaction.create({ data });
+    return tx.inventoryTransaction.create({ data, omit: { seq: true } });
   },
 
   async listByProduct(productId: string) {
@@ -98,7 +138,8 @@ export const inventoryRepository = {
         where,
         skip,
         take,
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        orderBy: { seq: 'desc' },
+        omit: { seq: true },
       }),
       prisma.inventoryTransaction.count({ where }),
     ]);
@@ -111,8 +152,8 @@ export const inventoryRepository = {
   ) {
     const conditions: Prisma.Sql[] = [Prisma.sql`i."locationId" = ${locationId}::uuid`];
     if (opts.search) {
-      const like = `%${opts.search}%`;
-      conditions.push(Prisma.sql`(p."name" ILIKE ${like} OR p."sku" ILIKE ${like})`);
+      const like = `%${escapeLike(opts.search)}%`;
+      conditions.push(Prisma.sql`(p."name" ILIKE ${like} ESCAPE '\\' OR p."sku" ILIKE ${like} ESCAPE '\\')`);
     }
     if (opts.lowStockOnly) {
       conditions.push(Prisma.sql`(i."quantityOnHand" - i."quantityReserved") <= p."reorderLevel"`);
