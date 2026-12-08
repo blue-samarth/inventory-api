@@ -1,5 +1,6 @@
 import type { ErrorRequestHandler } from 'express';
 import { env } from '../config/env';
+import { metrics } from '../observability/metrics';
 import { normalizeError } from './normalizeError';
 
 export const errorHandler: ErrorRequestHandler = (err: unknown, req, res, next) => {
@@ -8,6 +9,8 @@ export const errorHandler: ErrorRequestHandler = (err: unknown, req, res, next) 
     return;
   }
   const { statusCode, code, message, details } = normalizeError(err, env.NODE_ENV === 'production');
+
+  if (code === 'INSUFFICIENT_STOCK' || code === 'INSUFFICIENT_RESERVATION') metrics.movementRejections.inc({ reason: code });
 
   if (statusCode >= 500) {
     req.log.error({ err }, message);

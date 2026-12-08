@@ -5,6 +5,11 @@ const flag = z
   .default('false')
   .transform((v) => v === 'true');
 
+const flagDefaultTrue = z
+  .enum(['true', 'false'])
+  .default('true')
+  .transform((v) => v === 'true');
+
 const optionalString = z
   .string()
   .optional()
@@ -29,8 +34,18 @@ export const envSchema = z
     DB_STATEMENT_TIMEOUT_MS: z.coerce.number().int().min(0).default(30_000),
     /** Swagger UI and /docs.json are always on outside production; set true to expose them in production. */
     ENABLE_DOCS: flag,
+    /** A request still running after this many milliseconds is answered with 503 (the work itself is not cancelled). */
+    REQUEST_TIMEOUT_MS: z.coerce.number().int().min(1000).default(30_000),
+    /** Outbox events are POSTed here, signed with OUTBOX_WEBHOOK_SECRET. Unset: no events are recorded. */
+    OUTBOX_WEBHOOK_URL: z.url().optional().or(z.literal('').transform(() => undefined)),
+    OUTBOX_WEBHOOK_SECRET: optionalString,
+    /** Background jobs (outbox delivery, key purge, reconciliation) run inside the API process unless disabled. */
+    JOBS_ENABLED: flagDefaultTrue,
   })
   .superRefine((v, ctx) => {
+    if (v.OUTBOX_WEBHOOK_URL && (!v.OUTBOX_WEBHOOK_SECRET || v.OUTBOX_WEBHOOK_SECRET.length < 16)) {
+      ctx.addIssue({ code: 'custom', path: ['OUTBOX_WEBHOOK_SECRET'], message: 'Required (16+ characters) when OUTBOX_WEBHOOK_URL is set' });
+    }
     if (v.NODE_ENV !== 'production') return;
     const origins = parseOrigins(v.CORS_ORIGINS);
     if (origins.length === 0) {
