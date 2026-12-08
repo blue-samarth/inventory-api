@@ -17,5 +17,36 @@ services:
       timeout: 5s
       retries: 10
 
+  # Everything below runs only with: docker-compose --profile app up --build
+  migrate:
+    profiles: ["app"]
+    build:
+      context: .
+      target: migrate
+    env_file: .env.docker
+    environment:
+      DATABASE_URL: postgresql://inventory:inventory@postgres:5432/inventory?schema=public
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    profiles: ["app"]
+    build:
+      context: .
+      target: runtime
+    env_file: .env.docker
+    environment:
+      DATABASE_URL: postgresql://inventory:inventory@postgres:5432/inventory?schema=public
+    ports:
+      - "${API_PORT:-3000}:3000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
 volumes:
   pgdata:
