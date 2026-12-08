@@ -1,17 +1,29 @@
 import { OpenApiGeneratorV31, OpenAPIRegistry } from '@asteasolutions/zod-to-openapi';
 import { z, type ZodType } from 'zod';
+import { listAuditLogsQuerySchema } from '../modules/audit-logs/audit-logs.schema';
+import { createPurchaseReturnSchema, listPurchaseReturnsQuerySchema } from '../modules/purchase-returns/purchase-returns.schema';
+import { createSalesReturnSchema, listSalesReturnsQuerySchema } from '../modules/sales-returns/sales-returns.schema';
+import { createStockCountSchema, listStockCountsQuerySchema, recordCountsSchema } from '../modules/stock-counts/stock-counts.schema';
 import { createBrandSchema, listBrandsQuerySchema, updateBrandSchema } from '../modules/brands/brands.schema';
 import { createCategorySchema, listCategoriesQuerySchema, updateCategorySchema } from '../modules/categories/categories.schema';
 import { createCustomerSchema, listCustomersQuerySchema, updateCustomerSchema } from '../modules/customers/customers.schema';
 import { createReceiptSchema, listReceiptsQuerySchema } from '../modules/goods-receipts/goods-receipts.schema';
-import { adjustSchema, availabilityQuerySchema, historyQuerySchema, receiveSchema } from '../modules/inventory/inventory.schema';
+import { adjustSchema, availabilityQuerySchema, historyQuerySchema, receiveSchema, reconciliationQuerySchema } from '../modules/inventory/inventory.schema';
 import {
   createLocationSchema,
   listLocationInventoryQuerySchema,
   listLocationsQuerySchema,
   updateLocationSchema,
 } from '../modules/locations/locations.schema';
-import { createProductSchema, listProductsQuerySchema, updateProductSchema } from '../modules/products/products.schema';
+import {
+  barcodeSchema,
+  convertQuerySchema,
+  createProductSchema,
+  createUomSchema,
+  listProductsQuerySchema,
+  uomParamSchema,
+  updateProductSchema,
+} from '../modules/products/products.schema';
 import {
   cancelPurchaseOrderSchema,
   createPurchaseOrderSchema,
@@ -19,6 +31,7 @@ import {
   updatePurchaseOrderSchema,
 } from '../modules/purchase-orders/purchase-orders.schema';
 import {
+  inTransitQuerySchema,
   inventorySummaryQuerySchema,
   lowStockQuerySchema,
   productMovementQuerySchema,
@@ -103,12 +116,20 @@ export const endpoints: EndpointDoc[] = [
   { method: 'get', path: '/health', tag: 'Health', summary: 'Liveness plus database status (legacy)' },
   { method: 'get', path: '/health/live', tag: 'Health', summary: 'Liveness: the process is running' },
   { method: 'get', path: '/health/ready', tag: 'Health', summary: 'Readiness: the database answers' },
+  { method: 'get', path: '/metrics', tag: 'Operations', summary: 'Prometheus metrics (restrict at the network layer: no authentication)' },
+  { method: 'get', path: '/api/v1/audit-logs', tag: 'Operations', summary: 'Audit trail of state-changing calls (cursor pagination)', query: listAuditLogsQuerySchema },
 
   ...crud('Categories', '/api/v1/categories', 'category', { create: createCategorySchema, update: updateCategorySchema, list: listCategoriesQuerySchema }),
   ...crud('Brands', '/api/v1/brands', 'brand', { create: createBrandSchema, update: updateBrandSchema, list: listBrandsQuerySchema }),
   ...crud('Products', '/api/v1/products', 'product', { create: createProductSchema, update: updateProductSchema, list: listProductsQuerySchema }, {
     create: { sku: 'TSHIRT-BLK-M', name: 'Black T-shirt (M)', categoryId: id, brandId: id2, unitPrice: '19.99', costPrice: '7.50', reorderLevel: 10 },
   }),
+
+  { method: 'get', path: '/api/v1/products/barcode/:code', tag: 'Products', summary: 'Look up a product by barcode', params: z.object({ code: barcodeSchema }), notFound: true },
+  { method: 'get', path: '/api/v1/products/:id/uoms', tag: 'Products', summary: 'Units of measure and their factors', params: idParamSchema, notFound: true },
+  { method: 'post', path: '/api/v1/products/:id/uoms', tag: 'Products', summary: 'Define an alternative unit (e.g. BOX = 12 PCS)', params: idParamSchema, body: createUomSchema, example: { unit: 'BOX', factor: 12 }, notFound: true },
+  { method: 'delete', path: '/api/v1/products/:id/uoms/:unit', tag: 'Products', summary: 'Remove an alternative unit', params: uomParamSchema, notFound: true },
+  { method: 'get', path: '/api/v1/products/:id/convert', tag: 'Products', summary: 'Convert a quantity between two units of a product', params: idParamSchema, query: convertQuerySchema, notFound: true },
 
   { method: 'post', path: '/api/v1/locations', tag: 'Locations', summary: 'Create a location', body: createLocationSchema },
   { method: 'get', path: '/api/v1/locations', tag: 'Locations', summary: 'List locations (paginated)', query: listLocationsQuerySchema },
@@ -124,7 +145,7 @@ export const endpoints: EndpointDoc[] = [
     tag: 'Inventory',
     summary: 'Receive stock into a location (manual receipt)',
     body: receiveSchema,
-    example: { productId: id, locationId: id2, quantity: 25, reason: 'Opening stock' },
+    example: { productId: id, locationId: id2, quantity: 25, unitCost: '7.50', reason: 'Opening stock' },
     notFound: true,
   },
   {
@@ -137,6 +158,7 @@ export const endpoints: EndpointDoc[] = [
     status: 201,
     notFound: true,
   },
+  { method: 'get', path: '/api/v1/inventory/reconciliation', tag: 'Inventory', summary: 'Compare stored balances and average cost with a replay of the ledger', query: reconciliationQuerySchema },
   { method: 'get', path: '/api/v1/inventory/availability', tag: 'Inventory', summary: 'On hand, reserved and available quantities', query: availabilityQuerySchema },
   { method: 'get', path: '/api/v1/inventory/history', tag: 'Inventory', summary: 'Append-only stock ledger (paginated)', query: historyQuerySchema },
 
@@ -195,6 +217,21 @@ export const endpoints: EndpointDoc[] = [
     items: [{ productId: id3, quantityReceived: 28, quantityDamaged: 1, quantityMissing: 1 }],
   }),
 
+  { method: 'get', path: '/api/v1/purchase-orders/:id/returns', tag: 'Purchase returns', summary: 'List returns of a purchase order', params: idParamSchema, query: listPurchaseReturnsQuerySchema, notFound: true },
+  { method: 'post', path: '/api/v1/purchase-orders/:id/returns', tag: 'Purchase returns', summary: 'Create a draft return of received goods to the supplier', params: idParamSchema, body: createPurchaseReturnSchema, example: { reason: 'Damaged on arrival', items: [{ productId: id3, quantity: 5 }] }, notFound: true },
+  { method: 'get', path: '/api/v1/purchase-returns', tag: 'Purchase returns', summary: 'List purchase returns (paginated)', query: listPurchaseReturnsQuerySchema },
+  { method: 'get', path: '/api/v1/purchase-returns/:id', tag: 'Purchase returns', summary: 'Get a purchase return', params: idParamSchema, notFound: true },
+  action('Purchase returns', '/api/v1/purchase-returns', 'ship', 'Ship the return: stock leaves at the average cost'),
+  action('Purchase returns', '/api/v1/purchase-returns', 'credit', 'Record the supplier credit for a shipped return'),
+  action('Purchase returns', '/api/v1/purchase-returns', 'cancel', 'Cancel a draft return'),
+
+  { method: 'post', path: '/api/v1/stock-counts', tag: 'Stock counts', summary: 'Open a physical count and snapshot system quantities', body: createStockCountSchema, example: { locationId: id, notes: 'Quarterly count' }, notFound: true },
+  { method: 'get', path: '/api/v1/stock-counts', tag: 'Stock counts', summary: 'List stock counts (paginated)', query: listStockCountsQuerySchema },
+  { method: 'get', path: '/api/v1/stock-counts/:id', tag: 'Stock counts', summary: 'Get a stock count with variances', params: idParamSchema, notFound: true },
+  action('Stock counts', '/api/v1/stock-counts', 'counts', 'Record counted quantities', recordCountsSchema, { items: [{ productId: id3, countedQuantity: 47 }] }),
+  action('Stock counts', '/api/v1/stock-counts', 'post', 'Post variances as stock adjustments (all lines must be counted)'),
+  action('Stock counts', '/api/v1/stock-counts', 'cancel', 'Cancel an open count'),
+
   ...crud('Customers', '/api/v1/customers', 'customer', { create: createCustomerSchema, update: updateCustomerSchema, list: listCustomersQuerySchema }),
 
   {
@@ -203,7 +240,7 @@ export const endpoints: EndpointDoc[] = [
     tag: 'Sales orders',
     summary: 'Create a pending sales order (prices are taken from the catalogue)',
     body: createSalesOrderSchema,
-    example: { customerId: id, locationId: id2, items: [{ productId: id3, quantity: 2 }] },
+    example: { customerId: id, locationId: id2, discountAmount: '5.00', taxRate: '8.25', items: [{ productId: id3, quantity: 2 }] },
     notFound: true,
   },
   { method: 'get', path: '/api/v1/sales-orders', tag: 'Sales orders', summary: 'List sales orders (paginated)', query: listSalesOrdersQuerySchema },
@@ -211,15 +248,27 @@ export const endpoints: EndpointDoc[] = [
   action('Sales orders', '/api/v1/sales-orders', 'confirm', 'Confirm an order and reserve stock'),
   { ...action('Sales orders', '/api/v1/sales-orders', 'payments', 'Pay for a confirmed order (simulated gateway)', paySalesOrderSchema, { method: 'CARD' }), status: 201 },
   action('Sales orders', '/api/v1/sales-orders', 'fulfil', 'Fulfil a paid order (consumes reserved stock)'),
+  { method: 'get', path: '/api/v1/sales-orders/:id/returns', tag: 'Sales returns', summary: 'List returns of a sales order', params: idParamSchema, query: listSalesReturnsQuerySchema, notFound: true },
+  { method: 'post', path: '/api/v1/sales-orders/:id/returns', tag: 'Sales returns', summary: 'Return units of a fulfilled order, refund and optionally restock', params: idParamSchema, body: createSalesReturnSchema, example: { items: [{ productId: id3, quantity: 1, restock: true, reason: 'Wrong size' }] }, notFound: true },
+  { method: 'get', path: '/api/v1/sales-returns/:id', tag: 'Sales returns', summary: 'Get a sales return', params: idParamSchema, notFound: true },
   action('Sales orders', '/api/v1/sales-orders', 'cancel', 'Cancel an order, refunding any payment and releasing stock', cancelSalesOrderSchema),
 
   report('inventory-summary', 'Stock totals grouped by location, product or category', inventorySummaryQuerySchema),
   report('low-stock', 'Products at or below their reorder level', lowStockQuerySchema),
+  report('in-transit', 'Stock dispatched by transfers and not yet accounted for at the destination', inTransitQuerySchema),
   report('stock-valuation', 'Stock value at current cost and retail price', stockValuationQuerySchema),
   report('sales-summary', 'Fulfilled sales by location, day or month, with top products', salesSummaryQuerySchema),
   report('product-movement', 'Opening, inbound, outbound and closing balance of a product', productMovementQuerySchema),
   report('purchases', 'Purchase orders by supplier or month with ordered vs received', purchasesQuerySchema),
 ];
+
+const idempotencyHeaders = z.object({
+  'Idempotency-Key': z
+    .string()
+    .optional()
+    .meta({ description: 'Makes the POST safe to retry: same key and body returns the first response (header Idempotent-Replayed: true). 1-255 chars of A-Z a-z 0-9 _ . : -' }),
+  'X-Actor': z.string().optional().meta({ description: 'Who is calling, recorded in the audit log. Informational only: the API has no authentication.' }),
+});
 
 const errorSchema = z.object({
   success: z.literal(false),
@@ -262,6 +311,7 @@ export function buildOpenApiDocument(): Record<string, unknown> {
       summary: e.summary,
       request: {
         ...(e.params ? { params: e.params as never } : {}),
+        ...(e.method === 'post' ? { headers: idempotencyHeaders as never } : {}),
         ...(e.query ? { query: e.query as never } : {}),
         ...(e.body
           ? {
@@ -289,7 +339,7 @@ export function buildOpenApiDocument(): Record<string, unknown> {
       title: 'Retail Inventory Management API',
       version: '1.0.0',
       description:
-        'Inventory, procurement, transfers, sales and reporting. Successful responses are `{ success: true, data }`; lists add `meta: { page, limit, total }`; errors are `{ success: false, error: { code, message, details? } }`. Money is a decimal string. There is no authentication.',
+        'Inventory, procurement, transfers, sales and reporting. Successful responses are `{ success: true, data }`; lists add `meta: { page, limit, total }`; errors are `{ success: false, error: { code, message, details? } }`. Money is a decimal string. There is no authentication; send X-Actor to label audit entries. State-changing POSTs accept an Idempotency-Key header.',
     },
     servers: [{ url: '/' }],
     tags: [...new Set(endpoints.map((e) => e.tag))].map((name) => ({ name })),
