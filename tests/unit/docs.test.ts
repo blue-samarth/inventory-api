@@ -12,6 +12,7 @@ const app = buildApp({
   RATE_LIMIT_MAX: 0,
   RATE_LIMIT_WINDOW_MS: 60_000,
   ENABLE_DOCS: false,
+  REQUEST_TIMEOUT_MS: 30_000,
 });
 
 const toDocPath = (p: string) => p.replace(/:(\w+)/g, '{$1}').replace(/(.)\/$/, '$1');
@@ -88,5 +89,14 @@ describe('OpenAPI document', () => {
       if (e.example === undefined || !e.body) continue;
       expect(e.body.safeParse(e.example).success, `${e.method} ${e.path}`).toBe(true);
     }
+  });
+});
+
+describe('generated endpoint reference', () => {
+  it('docs/api-endpoints.md is up to date (run `npm run docs:api`)', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    const { renderEndpointTable } = await import('../../src/docs/endpointTable');
+    expect(readFileSync(join(__dirname, '..', '..', 'docs', 'api-endpoints.md'), 'utf8')).toBe(renderEndpointTable());
   });
 });

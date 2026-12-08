@@ -154,10 +154,14 @@ export async function buildReportFixture() {
   await prisma.salesOrder.update({ where: { id: so3 }, data: { fulfilledAt: at('2026-03-10T15:00:00Z') } });
   await prisma.salesOrder.update({ where: { id: so4 }, data: { cancelledAt: at('2026-03-15T10:00:00Z') } });
   // Ledger rows keep their seq order; only the timestamps move (seconds apart so the order stays strict).
-  await prisma.$executeRaw`UPDATE "InventoryTransaction" SET "createdAt" = '2026-02-01'::timestamp + "seq" * interval '1 second' WHERE "referenceType" = 'GOODS_RECEIPT'`;
-  await prisma.$executeRaw`UPDATE "InventoryTransaction" SET "createdAt" = '2026-02-02'::timestamp + "seq" * interval '1 second' WHERE "referenceType" IS NULL`;
-  await prisma.$executeRaw`UPDATE "InventoryTransaction" SET "createdAt" = '2026-02-10'::timestamp + "seq" * interval '1 second' WHERE "referenceType" = 'STOCK_TRANSFER'`;
-  await prisma.$executeRaw`UPDATE "InventoryTransaction" SET "createdAt" = '2026-03-10'::timestamp + "seq" * interval '1 second' WHERE "referenceType" = 'SALES_ORDER'`;
+  // The ledger is append-only (a trigger forbids UPDATE), so this fixture-only backdating disables triggers for one transaction.
+  await prisma.$transaction([
+    prisma.$executeRaw`SET LOCAL session_replication_role = replica`,
+    prisma.$executeRaw`UPDATE "InventoryTransaction" SET "createdAt" = '2026-02-01'::timestamp + "seq" * interval '1 second' WHERE "referenceType" = 'GOODS_RECEIPT'`,
+    prisma.$executeRaw`UPDATE "InventoryTransaction" SET "createdAt" = '2026-02-02'::timestamp + "seq" * interval '1 second' WHERE "referenceType" IS NULL`,
+    prisma.$executeRaw`UPDATE "InventoryTransaction" SET "createdAt" = '2026-02-10'::timestamp + "seq" * interval '1 second' WHERE "referenceType" = 'STOCK_TRANSFER'`,
+    prisma.$executeRaw`UPDATE "InventoryTransaction" SET "createdAt" = '2026-03-10'::timestamp + "seq" * interval '1 second' WHERE "referenceType" = 'SALES_ORDER'`,
+  ]);
 
   return { electronics, grocery, acme, zen, sta, stb, wh, phone, cable, rice, gadget, old, alpha, beta };
 }
