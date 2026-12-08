@@ -12,6 +12,7 @@ const base: AppConfig = {
   RATE_LIMIT_MAX: 0,
   RATE_LIMIT_WINDOW_MS: 60_000,
   ENABLE_DOCS: false,
+  REQUEST_TIMEOUT_MS: 30_000,
 };
 const appWith = (over: Partial<AppConfig> = {}) => buildApp({ ...base, ...over });
 

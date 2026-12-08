@@ -25,6 +25,14 @@ export const salesOrderRepository = {
     return tx.salesOrder.create({ data, include: { items: { orderBy: { productId: 'asc' } } } });
   },
 
+  /** Order totals and lines needed to price a return. */
+  findForReturn(tx: Tx, id: string) {
+    return tx.salesOrder.findUnique({
+      where: { id },
+      select: { subtotalAmount: true, totalAmount: true, items: { select: { productId: true, quantity: true, lineTotal: true } } },
+    });
+  },
+
   findItems(tx: Tx, salesOrderId: string) {
     return tx.salesOrderItem.findMany({ where: { salesOrderId }, orderBy: { productId: 'asc' } });
   },

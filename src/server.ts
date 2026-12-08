@@ -3,10 +3,18 @@ import { app } from './app';
 import { env } from './config/env';
 import { logger } from './config/logger';
 import { prisma } from './config/prisma';
+import { startJobs } from './jobs/scheduler';
 
 const server: Server = app.listen(env.PORT, () => {
   logger.info(`Server listening on port ${env.PORT} (${env.NODE_ENV})`);
 });
+
+// Keep-alive above typical load balancer idle timeouts (60s) avoids resets on reused connections.
+server.keepAliveTimeout = 65_000;
+server.headersTimeout = 66_000;
+server.requestTimeout = Math.max(env.REQUEST_TIMEOUT_MS, 30_000);
+
+const stopJobs = env.JOBS_ENABLED ? startJobs() : () => undefined;
 
 let shuttingDown = false;
 
@@ -15,6 +23,7 @@ function shutdown(reason: string, exitCode = 0): void {
   if (shuttingDown) return;
   shuttingDown = true;
   logger.info(`${reason}, shutting down`);
+  stopJobs();
   setTimeout(() => process.exit(1), 10_000).unref();
   server.close((err) => {
     prisma

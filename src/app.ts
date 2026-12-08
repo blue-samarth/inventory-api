@@ -10,6 +10,10 @@ import { env } from './config/env';
 import { type Env, parseOrigins, parseTrustProxy } from './config/envSchema';
 import { logger } from './config/logger';
 import { buildOpenApiDocument } from './docs/openapi';
+import { auditLog } from './middleware/auditLog';
+import { idempotency } from './middleware/idempotency';
+import { httpMetrics } from './middleware/metrics';
+import { requestTimeout } from './middleware/requestTimeout';
 import { errorHandler } from './middleware/errorHandler';
 import { ForbiddenError } from './shared/errors/AppError';
 import { notFound } from './middleware/notFound';
@@ -26,15 +30,22 @@ import { salesOrdersRouter } from './modules/sales-orders/sales-orders.routes';
 import { reportsRouter } from './modules/reports/reports.routes';
 import { productsRouter } from './modules/products/products.routes';
 import { healthRouter } from './modules/health/health.routes';
+import { auditLogsRouter } from './modules/audit-logs/audit-logs.routes';
+import { purchaseOrderReturnsRouter, purchaseReturnsRouter } from './modules/purchase-returns/purchase-returns.routes';
+import { salesOrderReturnsRouter, salesReturnsRouter } from './modules/sales-returns/sales-returns.routes';
+import { stockCountsRouter } from './modules/stock-counts/stock-counts.routes';
+import { metricsRouter } from './modules/metrics/metrics.routes';
 
 export type AppConfig = Pick<
   Env,
-  'NODE_ENV' | 'CORS_ORIGINS' | 'TRUST_PROXY' | 'RATE_LIMIT_MAX' | 'RATE_LIMIT_WINDOW_MS' | 'ENABLE_DOCS'
+  'NODE_ENV' | 'CORS_ORIGINS' | 'TRUST_PROXY' | 'RATE_LIMIT_MAX' | 'RATE_LIMIT_WINDOW_MS' | 'ENABLE_DOCS' | 'REQUEST_TIMEOUT_MS'
 >;
 
 /** Every router mounted under the app, in mount order. The docs test walks this list against the OpenAPI spec. */
 export const apiMounts: { prefix: string; router: Router }[] = [
   { prefix: '/health', router: healthRouter },
+  { prefix: '/metrics', router: metricsRouter },
+  { prefix: '/api/v1/audit-logs', router: auditLogsRouter },
   { prefix: '/api/v1/categories', router: categoriesRouter },
   { prefix: '/api/v1/brands', router: brandsRouter },
   { prefix: '/api/v1/products', router: productsRouter },
@@ -42,10 +53,15 @@ export const apiMounts: { prefix: string; router: Router }[] = [
   { prefix: '/api/v1/inventory', router: inventoryRouter },
   { prefix: '/api/v1/suppliers', router: suppliersRouter },
   { prefix: '/api/v1/purchase-orders/:id/receipts', router: purchaseOrderReceiptsRouter },
+  { prefix: '/api/v1/purchase-orders/:id/returns', router: purchaseOrderReturnsRouter },
+  { prefix: '/api/v1/purchase-returns', router: purchaseReturnsRouter },
+  { prefix: '/api/v1/stock-counts', router: stockCountsRouter },
   { prefix: '/api/v1/purchase-orders', router: purchaseOrdersRouter },
   { prefix: '/api/v1/goods-receipts', router: goodsReceiptsRouter },
   { prefix: '/api/v1/transfers', router: transfersRouter },
   { prefix: '/api/v1/customers', router: customersRouter },
+  { prefix: '/api/v1/sales-orders/:id/returns', router: salesOrderReturnsRouter },
+  { prefix: '/api/v1/sales-returns', router: salesReturnsRouter },
   { prefix: '/api/v1/sales-orders', router: salesOrdersRouter },
   { prefix: '/api/v1/reports', router: reportsRouter },
 ];
@@ -95,14 +111,18 @@ export function buildApp(config: AppConfig) {
         limit: config.RATE_LIMIT_MAX,
         standardHeaders: 'draft-8',
         legacyHeaders: false,
-        skip: (req) => req.path.startsWith('/health'),
+        skip: (req) => req.path.startsWith('/health') || req.path === '/metrics',
         handler: (_req, res) => {
           res.status(429).json({ success: false, error: { code: 'RATE_LIMITED', message: 'Too many requests, slow down' } });
         },
       }),
     );
   }
+  app.use(httpMetrics);
+  app.use(requestTimeout(config.REQUEST_TIMEOUT_MS ?? 30_000));
   app.use(express.json({ limit: '100kb' }));
+  // Order matters: audit wraps res.json first, idempotency wraps it next, so a replay is never audited twice.
+  app.use('/api/v1', auditLog, idempotency);
 
   if (!isProduction || config.ENABLE_DOCS) {
     const spec = buildOpenApiDocument();

@@ -17,6 +17,8 @@ describe('environment schema', () => {
       DB_POOL_MAX: 10,
       DB_STATEMENT_TIMEOUT_MS: 30000,
       ENABLE_DOCS: false,
+      REQUEST_TIMEOUT_MS: 30000,
+      JOBS_ENABLED: true,
     });
   });
 

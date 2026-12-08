@@ -16,6 +16,27 @@ export const productRepository = {
     return prisma.product.findMany({ where: { id: { in: ids } } });
   },
 
+  findByBarcode(barcode: string) {
+    return prisma.product.findUnique({ where: { barcode }, include });
+  },
+
+  listUoms(productId: string) {
+    return prisma.productUom.findMany({ where: { productId }, orderBy: { factor: 'asc' } });
+  },
+
+  findUom(productId: string, unit: string) {
+    return prisma.productUom.findUnique({ where: { productId_unit: { productId, unit } } });
+  },
+
+  createUom(productId: string, unit: string, factor: number) {
+    return prisma.productUom.create({ data: { productId, unit, factor } });
+  },
+
+  async deleteUom(productId: string, unit: string): Promise<boolean> {
+    const result = await prisma.productUom.deleteMany({ where: { productId, unit } });
+    return result.count > 0;
+  },
+
   findBySku(sku: string) {
     return prisma.product.findUnique({ where: { sku } });
   },

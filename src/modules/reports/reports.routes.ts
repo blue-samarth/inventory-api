@@ -3,6 +3,7 @@ import { validate } from '../../middleware/validate';
 import { asyncHandler } from '../../shared/utils/asyncHandler';
 import { reportsController } from './reports.controller';
 import {
+  inTransitQuerySchema,
   inventorySummaryQuerySchema,
   lowStockQuerySchema,
   productMovementQuerySchema,
@@ -22,6 +23,11 @@ reportsRouter.get(
   '/low-stock',
   validate({ query: lowStockQuerySchema }),
   asyncHandler((req, res) => reportsController.lowStock(req, res)),
+);
+reportsRouter.get(
+  '/in-transit',
+  validate({ query: inTransitQuerySchema }),
+  asyncHandler((req, res) => reportsController.inTransit(req, res)),
 );
 reportsRouter.get(
   '/stock-valuation',

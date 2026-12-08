@@ -1,10 +1,18 @@
 import { z } from 'zod';
-import { paginationQuerySchema } from '../../shared/schemas/common';
+import { moneySchema, paginationQuerySchema } from '../../shared/schemas/common';
 
 export const createSalesOrderSchema = z.object({
   customerId: z.uuid().optional(),
   locationId: z.uuid(),
   notes: z.string().trim().max(1000).optional(),
+  /** Order-level discount as an amount, 0 to the subtotal. */
+  discountAmount: moneySchema.optional(),
+  /** Order-level tax as a percentage of (subtotal - discount), 0 to 100 with up to 2 decimals. */
+  taxRate: z
+    .union([z.number(), z.string()])
+    .transform((v) => String(v).trim())
+    .pipe(z.string().regex(/^\d{1,3}(\.\d{1,2})?$/, 'Must be a percentage with up to 2 decimals').refine((v) => Number(v) <= 100, 'Must not exceed 100'))
+    .optional(),
   items: z
     .array(z.object({ productId: z.uuid(), quantity: z.number().int().min(1).max(10_000) }))
     .min(1)

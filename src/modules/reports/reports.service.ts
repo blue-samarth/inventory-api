@@ -7,6 +7,7 @@ import { productRepository } from '../products/products.repository';
 import { supplierRepository } from '../suppliers/suppliers.repository';
 import { reportsRepository } from './reports.repository';
 import type {
+  InTransitQuery,
   InventorySummaryQuery,
   LowStockQuery,
   ProductMovementQuery,
@@ -51,7 +52,14 @@ export const reportsService = {
     await Promise.all([requireLocation(query.locationId), requireCategory(query.categoryId)]);
     const { skip, take } = toSkipTake(query);
     const { rows, total, totals } = await reportsRepository.stockValuation(query, skip, take);
-    return { data: { method: 'current-cost' as const, groups: rows, totals }, meta: meta(query, total) };
+    return { data: { method: query.method, groups: rows, totals }, meta: meta(query, total) };
+  },
+
+  async inTransit(query: InTransitQuery) {
+    await Promise.all([requireLocation(query.sourceLocationId), requireLocation(query.destinationLocationId)]);
+    const { skip, take } = toSkipTake(query);
+    const { rows, total, totals } = await reportsRepository.inTransit(query, skip, take);
+    return { data: { transfers: rows, totals }, meta: meta(query, total) };
   },
 
   async salesSummary(query: SalesSummaryQuery) {

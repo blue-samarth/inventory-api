@@ -1,3 +1,4 @@
+import { Prisma } from '../../src/generated/prisma/client';
 import request from 'supertest';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { app } from '../../src/app';
@@ -250,7 +251,7 @@ describe('concurrency and integrity', () => {
 
     await expect(
       runInTransaction(async (tx) => {
-        await inventoryRepository.increaseOnHand(tx, p, l, 7); // balance updated, ledger row not yet written
+        await inventoryRepository.increaseOnHand(tx, p, l, 7, new Prisma.Decimal('1')); // balance updated, ledger row not yet written
         throw new Error('boom');
       }),
     ).rejects.toThrow('boom');

@@ -5,6 +5,7 @@ import { nextDocumentNumber } from '../../shared/utils/documentNumber';
 import { toSkipTake } from '../../shared/utils/pagination';
 import { runInTransaction } from '../../shared/utils/transaction';
 import { inventoryService } from '../inventory/inventory.service';
+import { outboxService } from '../outbox/outbox.service';
 import { purchaseOrderRepository } from '../purchase-orders/purchase-orders.repository';
 import { assertTransition, canReceive, invalidState, nextStatusAfterReceipt } from '../purchase-orders/purchaseOrder.transitions';
 import { goodsReceiptRepository } from './goods-receipts.repository';
@@ -68,11 +69,19 @@ export const goodsReceiptService = {
           locationId: po.destinationLocationId,
           type: 'RECEIPT',
           quantity,
+          unitCost: poItem.unitCost,
           referenceType: ReferenceType.GOODS_RECEIPT,
           referenceId: receipt.id,
           reason: `PO ${po.poNumber}`,
         });
       }
+
+      await outboxService.emit(
+        tx,
+        'goods_receipt.created',
+        { id: receipt.id, receiptNumber: receipt.receiptNumber, purchaseOrderId, locationId: po.destinationLocationId },
+        `goods_receipt.created:${receipt.id}`,
+      );
 
       // 6. Recompute PO status from the (locked) item rows.
       const items = await purchaseOrderRepository.findItems(tx, purchaseOrderId);

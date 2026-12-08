@@ -8,6 +8,7 @@ import { toSkipTake } from '../../shared/utils/pagination';
 import { runInTransaction, type Tx } from '../../shared/utils/transaction';
 import { customerRepository } from '../customers/customers.repository';
 import { inventoryService } from '../inventory/inventory.service';
+import { outboxService } from '../outbox/outbox.service';
 import { locationRepository } from '../locations/locations.repository';
 import { productRepository } from '../products/products.repository';
 import { salesOrderRepository, type LockedSalesOrder } from './sales-orders.repository';
@@ -69,7 +70,14 @@ export const salesOrderService = {
     const priced = input.items
       .map((item) => ({ productId: item.productId, quantity: item.quantity, unitPrice: products.get(item.productId)!.unitPrice }))
       .sort((a, b) => a.productId.localeCompare(b.productId));
-    const { rows, total } = computeOrderTotals(priced);
+    let totals: ReturnType<typeof computeOrderTotals>;
+    try {
+      totals = computeOrderTotals(priced, input.discountAmount ?? 0, input.taxRate ?? 0);
+    } catch (err) {
+      if (err instanceof RangeError) throw badRef('discountAmount', err.message);
+      throw err;
+    }
+    const { rows, total } = totals;
 
     const id = await runInTransaction(async (tx) => {
       const orderNumber = await nextDocumentNumber(tx, 'SO');
@@ -78,6 +86,10 @@ export const salesOrderService = {
         customerId: input.customerId ?? null,
         locationId: input.locationId,
         notes: input.notes ?? null,
+        subtotalAmount: totals.subtotal,
+        discountAmount: totals.discount,
+        taxRate: totals.taxRate,
+        taxAmount: totals.tax,
         totalAmount: total,
         items: {
           create: priced.map((line, i) => ({
@@ -201,6 +213,7 @@ export const salesOrderService = {
           reason: `Order ${order.orderNumber}`,
         });
       }
+      await outboxService.emit(tx, 'sales_order.fulfilled', { id, orderNumber: order.orderNumber, locationId: order.locationId, total: order.totalAmount }, `sales_order.fulfilled:${id}`);
     });
     return salesOrderService.getById(id);
   },

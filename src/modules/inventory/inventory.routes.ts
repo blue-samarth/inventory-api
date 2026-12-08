@@ -2,7 +2,13 @@ import { Router } from 'express';
 import { validate } from '../../middleware/validate';
 import { asyncHandler } from '../../shared/utils/asyncHandler';
 import { inventoryController } from './inventory.controller';
-import { adjustSchema, availabilityQuerySchema, historyQuerySchema, receiveSchema } from './inventory.schema';
+import {
+  adjustSchema,
+  availabilityQuerySchema,
+  historyQuerySchema,
+  receiveSchema,
+  reconciliationQuerySchema,
+} from './inventory.schema';
 
 export const inventoryRouter = Router();
 
@@ -20,6 +26,11 @@ inventoryRouter.get(
   '/availability',
   validate({ query: availabilityQuerySchema }),
   asyncHandler((req, res) => inventoryController.availability(req, res)),
+);
+inventoryRouter.get(
+  '/reconciliation',
+  validate({ query: reconciliationQuerySchema }),
+  asyncHandler((req, res) => inventoryController.reconciliation(req, res)),
 );
 inventoryRouter.get(
   '/history',

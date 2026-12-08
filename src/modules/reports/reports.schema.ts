@@ -52,6 +52,14 @@ export const lowStockQuerySchema = paginationQuerySchema.extend({
 export const stockValuationQuerySchema = paginationQuerySchema.extend({
   locationId: z.uuid().optional(),
   categoryId: z.uuid().optional(),
+  /** current-cost: on hand x the product's cost price. weighted-average: on hand x the ledger-derived average cost. */
+  method: z.enum(['current-cost', 'weighted-average']).default('current-cost'),
+});
+
+export const inTransitQuerySchema = paginationQuerySchema.extend({
+  sourceLocationId: z.uuid().optional(),
+  destinationLocationId: z.uuid().optional(),
+  productId: z.uuid().optional(),
 });
 
 export const salesSummaryQuerySchema = paginationQuerySchema
@@ -90,6 +98,7 @@ export const purchasesQuerySchema = paginationQuerySchema
 export type InventorySummaryQuery = z.infer<typeof inventorySummaryQuerySchema>;
 export type LowStockQuery = z.infer<typeof lowStockQuerySchema>;
 export type StockValuationQuery = z.infer<typeof stockValuationQuerySchema>;
+export type InTransitQuery = z.infer<typeof inTransitQuerySchema>;
 export type SalesSummaryQuery = z.infer<typeof salesSummaryQuerySchema>;
 export type ProductMovementQuery = z.infer<typeof productMovementQuerySchema>;
 export type PurchasesQuery = z.infer<typeof purchasesQuerySchema>;

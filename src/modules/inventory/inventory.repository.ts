@@ -9,6 +9,7 @@ export interface InventoryRow {
   locationId: string;
   quantityOnHand: number;
   quantityReserved: number;
+  averageCost: Prisma.Decimal;
 }
 
 export interface LocationInventoryRow {
@@ -30,6 +31,7 @@ export interface NewTransaction {
   reservedChange: number;
   balanceAfter: number;
   reservedAfter: number;
+  unitCost?: Prisma.Decimal | undefined;
   referenceType?: string | undefined;
   referenceId?: string | undefined;
   reason?: string | undefined;
@@ -37,7 +39,7 @@ export interface NewTransaction {
 
 export const inventoryRepository = {
   findProduct(tx: Tx, id: string) {
-    return tx.product.findUnique({ where: { id }, select: { id: true, isActive: true } });
+    return tx.product.findUnique({ where: { id }, select: { id: true, isActive: true, costPrice: true } });
   },
 
   findLocation(tx: Tx, id: string) {
@@ -48,13 +50,20 @@ export const inventoryRepository = {
     return db.inventory.findUnique({ where: { productId_locationId: { productId, locationId } } });
   },
 
-  /** Atomic upsert-increment. The only code path that raises quantityOnHand. */
-  async increaseOnHand(tx: Tx, productId: string, locationId: string, qty: number): Promise<InventoryRow> {
+  /**
+   * Atomic upsert-increment. The only code path that raises quantityOnHand.
+   * Maintains the weighted average cost: (onHand * avg + qty * cost) / (onHand + qty), rounded to 4 places.
+   */
+  async increaseOnHand(tx: Tx, productId: string, locationId: string, qty: number, unitCost: Prisma.Decimal): Promise<InventoryRow> {
+    const cost = unitCost.toFixed(4);
     const rows = await tx.$queryRaw<InventoryRow[]>(Prisma.sql`
-      INSERT INTO "Inventory" ("id", "productId", "locationId", "quantityOnHand", "quantityReserved", "updatedAt")
-      VALUES (gen_random_uuid(), ${productId}::uuid, ${locationId}::uuid, ${qty}::int, 0, now())
+      INSERT INTO "Inventory" ("id", "productId", "locationId", "quantityOnHand", "quantityReserved", "averageCost", "updatedAt")
+      VALUES (gen_random_uuid(), ${productId}::uuid, ${locationId}::uuid, ${qty}::int, 0, ${cost}::numeric, now())
       ON CONFLICT ("productId", "locationId") DO UPDATE
-        SET "quantityOnHand" = "Inventory"."quantityOnHand" + ${qty}::int,
+        SET "averageCost" = round(
+              ("Inventory"."quantityOnHand" * "Inventory"."averageCost" + ${qty}::int * ${cost}::numeric)
+              / ("Inventory"."quantityOnHand" + ${qty}::int), 4),
+            "quantityOnHand" = "Inventory"."quantityOnHand" + ${qty}::int,
             "updatedAt" = now()
       RETURNING *`);
     const [row] = rows;
@@ -144,6 +153,14 @@ export const inventoryRepository = {
       prisma.inventoryTransaction.count({ where }),
     ]);
     return { items, total };
+  },
+
+  async listHistoryCursor(where: Prisma.InventoryTransactionWhereInput, before: bigint | undefined, take: number) {
+    return prisma.inventoryTransaction.findMany({
+      where: { ...where, ...(before !== undefined ? { seq: { lt: before } } : {}) },
+      take: take + 1,
+      orderBy: { seq: 'desc' },
+    });
   },
 
   async listByLocation(
