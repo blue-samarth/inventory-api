@@ -5,6 +5,7 @@ import { ConflictError, NotFoundError, ValidationError } from '../../shared/erro
 import { nextDocumentNumber } from '../../shared/utils/documentNumber';
 import { toSkipTake } from '../../shared/utils/pagination';
 import { runInTransaction, type Tx } from '../../shared/utils/transaction';
+import { outboxService } from '../outbox/outbox.service';
 import { inventoryService } from '../inventory/inventory.service';
 import { locationRepository } from '../locations/locations.repository';
 import { productRepository } from '../products/products.repository';
@@ -164,7 +165,7 @@ export const transferService = {
       const transfer = await lockOrFail(tx, id);
       await moveTo(tx, transfer, 'DISPATCHED', { dispatchedAt: new Date() });
       for (const item of await transferRepository.findItems(tx, id)) {
-        await inventoryService.applyMovement(tx, {
+        const out = await inventoryService.applyMovement(tx, {
           productId: item.productId,
           locationId: transfer.sourceLocationId,
           type: 'TRANSFER_OUT',
@@ -174,7 +175,7 @@ export const transferService = {
           referenceId: id,
           reason: reasonFor(transfer),
         });
-        if (!(await transferRepository.markDispatched(tx, item.id, item.quantityRequested))) {
+        if (!(await transferRepository.markDispatched(tx, item.id, item.quantityRequested, out.transaction.unitCost))) {
           throw invalidState(transfer.status, 'DISPATCHED');
         }
       }
@@ -229,6 +230,7 @@ export const transferService = {
             locationId: transfer.destinationLocationId,
             type: 'TRANSFER_IN',
             quantity: line.quantityReceived,
+            unitCost: item.unitCost ?? undefined,
             referenceType: ReferenceType.STOCK_TRANSFER,
             referenceId: id,
             reason: reasonFor(transfer),
@@ -241,6 +243,7 @@ export const transferService = {
       if (next !== transfer.status) {
         await moveTo(tx, transfer, next, next === 'RECEIVED' ? { completedAt: new Date() } : {});
       }
+      await outboxService.emit(tx, 'transfer.received', { id, destinationLocationId: transfer.destinationLocationId, status: next }, `transfer.received:${id}:${next}:${fresh.reduce((n, i) => n + i.quantityReceived + i.quantityDamaged + i.quantityMissing, 0)}`);
     });
     return transferService.getById(id);
   },

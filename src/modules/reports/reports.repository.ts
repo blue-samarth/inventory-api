@@ -20,6 +20,19 @@ async function runPaged<T>(groups: Prisma.Sql, orderBy: Prisma.Sql, skip: number
   return { rows, total: counts[0]?.count ?? 0 };
 }
 
+export interface InTransitRow {
+  transferId: string;
+  transferNumber: string;
+  status: string;
+  sourceCode: string;
+  destinationCode: string;
+  productId: string;
+  sku: string;
+  inTransit: number;
+  unitCost: string;
+  value: string;
+}
+
 // ---------------------------------------------------------------- inventory summary
 
 export interface StockTotals {
@@ -122,7 +135,7 @@ export const reportsRepository = {
   // ---------------------------------------------------------------- stock valuation
 
   async stockValuation(
-    f: { locationId?: string | undefined; categoryId?: string | undefined },
+    f: { locationId?: string | undefined; categoryId?: string | undefined; method?: 'current-cost' | 'weighted-average' | undefined },
     skip: number,
     take: number,
   ) {
@@ -134,11 +147,12 @@ export const reportsRepository = {
       JOIN "Product" p ON p."id" = i."productId"
       JOIN "Location" l ON l."id" = i."locationId"
       WHERE ${and(conditions)}`;
+    const cost = f.method === 'weighted-average' ? Prisma.sql`i."averageCost"` : Prisma.sql`p."costPrice"`;
     const metrics = Prisma.sql`
       COALESCE(SUM(i."quantityOnHand"), 0)::int AS "onHandUnits",
-      ${money(Prisma.sql`SUM(i."quantityOnHand" * p."costPrice")`)} AS "costValue",
+      ${money(Prisma.sql`SUM(i."quantityOnHand" * ${cost})`)} AS "costValue",
       ${money(Prisma.sql`SUM(i."quantityOnHand" * p."unitPrice")`)} AS "retailValue",
-      ${money(Prisma.sql`SUM(i."quantityOnHand" * (p."unitPrice" - p."costPrice"))`)} AS "potentialMargin"`;
+      ${money(Prisma.sql`SUM(i."quantityOnHand" * (p."unitPrice" - ${cost}))`)} AS "potentialMargin"`;
 
     const groups = Prisma.sql`
       SELECT l."id"::text AS "id", l."code" AS "code", l."name" AS "name", ${metrics} ${source}
@@ -151,6 +165,43 @@ export const reportsRepository = {
       ...paged,
       totals: totals[0] ?? { onHandUnits: 0, costValue: '0.00', retailValue: '0.00', potentialMargin: '0.00' },
     };
+  },
+
+  // ---------------------------------------------------------------- stock in transit
+
+  async inTransit(
+    f: { sourceLocationId?: string | undefined; destinationLocationId?: string | undefined; productId?: string | undefined },
+    skip: number,
+    take: number,
+  ) {
+    const conditions: Prisma.Sql[] = [
+      Prisma.sql`t."status" IN ('DISPATCHED', 'PARTIALLY_RECEIVED')`,
+      Prisma.sql`(ti."quantityDispatched" - ti."quantityReceived" - ti."quantityDamaged" - ti."quantityMissing") > 0`,
+    ];
+    if (f.sourceLocationId) conditions.push(Prisma.sql`t."sourceLocationId" = ${f.sourceLocationId}::uuid`);
+    if (f.destinationLocationId) conditions.push(Prisma.sql`t."destinationLocationId" = ${f.destinationLocationId}::uuid`);
+    if (f.productId) conditions.push(Prisma.sql`ti."productId" = ${f.productId}::uuid`);
+    const units = Prisma.sql`(ti."quantityDispatched" - ti."quantityReceived" - ti."quantityDamaged" - ti."quantityMissing")`;
+    const source = Prisma.sql`
+      FROM "StockTransferItem" ti
+      JOIN "StockTransfer" t ON t."id" = ti."transferId"
+      JOIN "Location" src ON src."id" = t."sourceLocationId"
+      JOIN "Location" dst ON dst."id" = t."destinationLocationId"
+      JOIN "Product" p ON p."id" = ti."productId"
+      WHERE ${and(conditions)}`;
+    const rows = Prisma.sql`
+      SELECT t."id"::text AS "transferId", t."transferNumber" AS "transferNumber", t."status"::text AS "status",
+             src."code" AS "sourceCode", dst."code" AS "destinationCode", p."id"::text AS "productId", p."sku" AS "sku",
+             ${units}::int AS "inTransit",
+             ROUND(COALESCE(ti."unitCost", 0), 4)::text AS "unitCost",
+             ${money(Prisma.sql`${units} * COALESCE(ti."unitCost", 0)`)} AS "value"
+      ${source}`;
+    const [paged, totals] = await Promise.all([
+      runPaged<InTransitRow>(rows, Prisma.sql`"transferNumber" ASC, "sku" ASC`, skip, take),
+      prisma.$queryRaw<{ units: number; value: string }[]>(Prisma.sql`
+        SELECT COALESCE(SUM(${units}), 0)::int AS "units", ${money(Prisma.sql`SUM(${units} * COALESCE(ti."unitCost", 0))`)} AS "value" ${source}`),
+    ]);
+    return { ...paged, totals: totals[0] ?? { units: 0, value: '0.00' } };
   },
 
   // ---------------------------------------------------------------- sales summary

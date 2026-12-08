@@ -53,10 +53,10 @@ export const transferRepository = {
     return tx.stockTransferItem.findUnique({ where: { id } });
   },
 
-  async markDispatched(tx: Tx, itemId: string, quantity: number): Promise<boolean> {
+  async markDispatched(tx: Tx, itemId: string, quantity: number, unitCost: Prisma.Decimal | null): Promise<boolean> {
     const result = await tx.stockTransferItem.updateMany({
       where: { id: itemId, quantityDispatched: 0 },
-      data: { quantityDispatched: quantity },
+      data: { quantityDispatched: quantity, unitCost },
     });
     return result.count === 1;
   },

@@ -1,5 +1,6 @@
 import type { Request, Response } from 'express';
 import type {
+  InTransitQuery,
   InventorySummaryQuery,
   LowStockQuery,
   ProductMovementQuery,
@@ -22,6 +23,11 @@ export const reportsController = {
 
   async stockValuation(req: Request, res: Response): Promise<void> {
     const result = await reportsService.stockValuation(req.query as unknown as StockValuationQuery);
+    res.json({ success: true, ...result });
+  },
+
+  async inTransit(req: Request, res: Response): Promise<void> {
+    const result = await reportsService.inTransit(req.query as unknown as InTransitQuery);
     res.json({ success: true, ...result });
   },
 
