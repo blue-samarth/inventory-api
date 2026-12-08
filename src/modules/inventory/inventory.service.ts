@@ -2,10 +2,12 @@ import { prisma } from '../../config/prisma';
 import type { Prisma } from '../../generated/prisma/client';
 import {
   ConflictError,
+  InsufficientReservationError,
   InsufficientStockError,
   NotFoundError,
   ValidationError,
 } from '../../shared/errors/AppError';
+import { ReferenceType } from '../../shared/constants/references';
 import { toSkipTake } from '../../shared/utils/pagination';
 import { runInTransaction, type Tx } from '../../shared/utils/transaction';
 import { inventoryRepository } from './inventory.repository';
@@ -21,6 +23,7 @@ type MovementType = Prisma.InventoryTransactionCreateInput['type'];
 
 const INCREASE_TYPES: ReadonlySet<MovementType> = new Set(['RECEIPT', 'ADJUSTMENT_IN', 'TRANSFER_IN']);
 const DECREASE_TYPES: ReadonlySet<MovementType> = new Set(['ADJUSTMENT_OUT', 'TRANSFER_OUT', 'SALE']);
+const CONSUME_RESERVED_TYPES: ReadonlySet<MovementType> = new Set(['TRANSFER_OUT', 'SALE']);
 
 export interface ApplyMovementInput {
   productId: string;
@@ -30,6 +33,8 @@ export interface ApplyMovementInput {
   referenceType?: string | undefined;
   referenceId?: string | undefined;
   reason?: string | undefined;
+  /** TRANSFER_OUT / SALE only: take the stock out of the reserved quantity instead of the available quantity. */
+  consumeReserved?: boolean | undefined;
 }
 
 export interface Balance {
@@ -63,13 +68,43 @@ export const inventoryService = {
     if (!Number.isInteger(quantity) || quantity < 1 || quantity > MAX_QUANTITY) {
       throw new ValidationError(`Quantity must be an integer between 1 and ${MAX_QUANTITY}`);
     }
-    await assertTargetsUsable(tx, productId, locationId);
+    if (input.consumeReserved && !CONSUME_RESERVED_TYPES.has(type)) {
+      throw new ValidationError('consumeReserved is only allowed with TRANSFER_OUT and SALE');
+    }
+    // Releasing a reservation must always be possible, even for inactive products or locations.
+    if (type !== 'RELEASE') await assertTargetsUsable(tx, productId, locationId);
 
     let balance;
-    let quantityChange: number;
-    if (INCREASE_TYPES.has(type)) {
+    let quantityChange = 0;
+    let reservedChange = 0;
+    if (type === 'RESERVE') {
+      const updated = await inventoryRepository.reserve(tx, productId, locationId, quantity);
+      if (!updated) {
+        const current = await inventoryRepository.findBalance(tx, productId, locationId);
+        throw new InsufficientStockError(quantity, current ? current.quantityOnHand - current.quantityReserved : 0);
+      }
+      balance = updated;
+      reservedChange = quantity;
+    } else if (type === 'RELEASE') {
+      const updated = await inventoryRepository.release(tx, productId, locationId, quantity);
+      if (!updated) {
+        const current = await inventoryRepository.findBalance(tx, productId, locationId);
+        throw new InsufficientReservationError(quantity, current?.quantityReserved ?? 0);
+      }
+      balance = updated;
+      reservedChange = -quantity;
+    } else if (INCREASE_TYPES.has(type)) {
       balance = await inventoryRepository.increaseOnHand(tx, productId, locationId, quantity);
       quantityChange = quantity;
+    } else if (DECREASE_TYPES.has(type) && input.consumeReserved) {
+      const updated = await inventoryRepository.consumeReserved(tx, productId, locationId, quantity);
+      if (!updated) {
+        const current = await inventoryRepository.findBalance(tx, productId, locationId);
+        throw new InsufficientReservationError(quantity, current?.quantityReserved ?? 0);
+      }
+      balance = updated;
+      quantityChange = -quantity;
+      reservedChange = -quantity;
     } else if (DECREASE_TYPES.has(type)) {
       const updated = await inventoryRepository.decreaseOnHand(tx, productId, locationId, quantity);
       if (!updated) {
@@ -80,7 +115,7 @@ export const inventoryService = {
       balance = updated;
       quantityChange = -quantity;
     } else {
-      throw new ValidationError(`Movement type ${type} is not supported yet`);
+      throw new ValidationError(`Movement type ${type} is not supported`);
     }
 
     const transaction = await inventoryRepository.createTransaction(tx, {
@@ -88,6 +123,7 @@ export const inventoryService = {
       locationId,
       type,
       quantityChange,
+      reservedChange,
       balanceAfter: balance.quantityOnHand,
       reservedAfter: balance.quantityReserved,
       referenceType: input.referenceType,
@@ -104,7 +140,7 @@ export const inventoryService = {
         locationId: input.locationId,
         type: 'RECEIPT',
         quantity: input.quantity,
-        referenceType: input.referenceId ? 'EXTERNAL' : undefined,
+        referenceType: input.referenceId ? ReferenceType.EXTERNAL : undefined,
         referenceId: input.referenceId,
         reason: input.reason,
       }),

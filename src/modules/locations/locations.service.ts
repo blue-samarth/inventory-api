@@ -56,6 +56,12 @@ export const locationService = {
   async setActive(id: string, isActive: boolean) {
     const location = await locationService.getById(id);
     if (location.isActive === isActive) return location;
+    if (!isActive) {
+      const totals = await inventoryRepository.totals({ locationId: id });
+      if (totals.onHand > 0 || totals.reserved > 0) {
+        throw new ConflictError('Location still holds stock', totals, 'LOCATION_HAS_STOCK');
+      }
+    }
     return locationRepository.update(id, { isActive });
   },
 

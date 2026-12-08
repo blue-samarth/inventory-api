@@ -41,6 +41,12 @@ export class ForbiddenError extends AppError {
   }
 }
 
+export class InsufficientReservationError extends AppError {
+  constructor(requested: number, reserved: number) {
+    super(409, 'INSUFFICIENT_RESERVATION', 'Insufficient reserved stock', { requested, reserved });
+  }
+}
+
 export class InsufficientStockError extends AppError {
   constructor(requested: number, available: number) {
     super(409, 'INSUFFICIENT_STOCK', 'Insufficient stock', { requested, available });

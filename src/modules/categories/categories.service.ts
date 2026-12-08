@@ -1,14 +1,22 @@
 import type { Prisma } from '../../generated/prisma/client';
 import { ConflictError, NotFoundError } from '../../shared/errors/AppError';
 import { toSkipTake } from '../../shared/utils/pagination';
+import { isUniqueViolation } from '../../shared/utils/prismaErrors';
 import { categoryRepository } from './categories.repository';
 import type { CreateCategoryInput, ListCategoriesQuery, UpdateCategoryInput } from './categories.schema';
 
+function duplicateName(name: string): ConflictError {
+  return new ConflictError('Category name already exists', { name }, 'DUPLICATE_NAME');
+}
+
+function mapUniqueViolation(err: unknown, name: string): never {
+  if (isUniqueViolation(err)) throw duplicateName(name);
+  throw err;
+}
+
 async function assertNameAvailable(name: string, exceptId?: string): Promise<void> {
   const existing = await categoryRepository.findByName(name);
-  if (existing && existing.id !== exceptId) {
-    throw new ConflictError('Category name already exists', { name }, 'DUPLICATE_NAME');
-  }
+  if (existing && existing.id !== exceptId) throw duplicateName(name);
 }
 
 async function assertNoActiveProducts(id: string): Promise<void> {
@@ -21,7 +29,11 @@ async function assertNoActiveProducts(id: string): Promise<void> {
 export const categoryService = {
   async create(input: CreateCategoryInput) {
     await assertNameAvailable(input.name);
-    return categoryRepository.create(input);
+    try {
+      return await categoryRepository.create(input);
+    } catch (err) {
+      return mapUniqueViolation(err, input.name);
+    }
   },
 
   async getById(id: string) {
@@ -43,7 +55,11 @@ export const categoryService = {
     await categoryService.getById(id);
     if (input.name !== undefined) await assertNameAvailable(input.name, id);
     if (input.isActive === false) await assertNoActiveProducts(id);
-    return categoryRepository.update(id, input);
+    try {
+      return await categoryRepository.update(id, input);
+    } catch (err) {
+      return mapUniqueViolation(err, input.name ?? '');
+    }
   },
 
   async remove(id: string) {
